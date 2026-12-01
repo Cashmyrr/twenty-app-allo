@@ -12,7 +12,7 @@ permissions:
 env:
   # Pinned so a new Twenty release cannot turn CI red overnight. Bump it on
   # purpose, together with twenty-sdk and twenty-client-sdk in package.json.
-  TWENTY_VERSION: v2.51.0
+  TWENTY_VERSION: v2.64.1
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -48,7 +48,7 @@ jobs:
         run: yarn test:unit
 
       - name: Build
-        run: yarn twenty dev:build
+        run: yarn twenty app build --no-input
 
   integration:
     name: Integration tests
