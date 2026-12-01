@@ -359,7 +359,9 @@ describe('link resolution filters', () => {
   });
 
   it('accepts the person phone filter on the national number', async () => {
-    const nationalNumber = String(9_000_000_000 + (uniqueSuffix % 99_999_999));
+    // A French mobile national number (6 then 8 digits): Twenty 2.64 rejects
+    // numbers that are not valid for the country.
+    const nationalNumber = String(600_000_000 + (uniqueSuffix % 99_999_999));
 
     const person = await client.mutation({
       createPerson: {
