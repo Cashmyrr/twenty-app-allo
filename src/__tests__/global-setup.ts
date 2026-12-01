@@ -1,18 +1,13 @@
-import * as fs from 'fs';
-import * as os from 'os';
+import { spawn } from 'child_process';
+import { createRequire } from 'module';
 import * as path from 'path';
 
-import { appDevOnce, appUninstall } from 'twenty-sdk/cli';
-
 const APP_PATH = process.cwd();
-const CONFIG_DIR = path.join(os.homedir(), '.twenty');
 
 // The tests uninstall the app before and after they run, which deletes every
 // Allo Call record on that server. They only run when the caller states the
-// server is disposable, and only through the test config, never through the
-// remotes in ~/.twenty/config.json.
-const TEST_REMOTE = 'local';
-
+// server is disposable, and the CLI targets it only through TWENTY_API_URL and
+// TWENTY_API_KEY, never through the remotes saved in ~/.twenty.
 function validateEnv(): { apiUrl: string; apiKey: string } {
   if (process.env.TWENTY_TEST_DISPOSABLE !== 'true') {
     throw new Error(
@@ -21,9 +16,9 @@ function validateEnv(): { apiUrl: string; apiKey: string } {
     );
   }
 
-  if (process.env.NODE_ENV !== 'test') {
+  if (process.env.TWENTY_REMOTE) {
     throw new Error(
-      'NODE_ENV must be "test" so the CLI reads ~/.twenty/config.test.json, not your remotes.',
+      'TWENTY_REMOTE is set: unset it so the CLI targets TWENTY_API_URL, not a saved remote.',
     );
   }
 
@@ -33,7 +28,7 @@ function validateEnv(): { apiUrl: string; apiKey: string } {
   if (!apiUrl || !apiKey) {
     throw new Error(
       'TWENTY_API_URL and TWENTY_API_KEY must be set.\n' +
-        'Start a local server: yarn twenty docker:start\n' +
+        'Start a local server: yarn twenty local start\n' +
         'Or set them in vitest env config.',
     );
   }
@@ -58,55 +53,72 @@ async function checkServer(apiUrl: string) {
   }
 }
 
-function writeConfig(apiUrl: string, apiKey: string) {
-  const payload = JSON.stringify(
-    {
-      version: 1,
-      remotes: {
-        [TEST_REMOTE]: { apiUrl, apiKey, twentyCLIAccessToken: apiKey },
-      },
-      defaultRemote: TEST_REMOTE,
-    },
-    null,
-    2,
+type CliResult =
+  | { ok: true; data: unknown }
+  | { ok: false; error: { code: string; message: string } };
+
+// Runs the CLI pinned in this project's devDependencies, not a global one.
+function runTwenty(args: string[]): Promise<CliResult> {
+  const require = createRequire(import.meta.url);
+  const cli = path.join(
+    path.dirname(require.resolve('twenty/package.json')),
+    'dist/cli.cjs',
   );
 
-  fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(path.join(CONFIG_DIR, 'config.test.json'), payload);
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [cli, ...args, '--path', APP_PATH, '--json', '--no-input'],
+      { stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    let stdout = '';
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', (exitCode) => {
+      try {
+        resolve(JSON.parse(stdout) as CliResult);
+      } catch {
+        reject(
+          new Error(
+            `twenty ${args.join(' ')} exited with code ${exitCode} without a JSON result`,
+          ),
+        );
+      }
+    });
+  });
+}
+
+async function uninstall() {
+  const result = await runTwenty(['app', 'uninstall', '--yes']);
+
+  if (!result.ok && result.error.code !== 'APP_NOT_INSTALLED') {
+    throw new Error(
+      `App uninstall failed: ${result.error.code} ${result.error.message}`,
+    );
+  }
 }
 
 export async function setup() {
-  const { apiUrl, apiKey } = validateEnv();
+  const { apiUrl } = validateEnv();
 
   await checkServer(apiUrl);
+  await uninstall();
 
-  writeConfig(apiUrl, apiKey);
+  const result = await runTwenty(['app', 'apply', '--create', '--yes']);
 
-  await appUninstall({ appPath: APP_PATH, remote: TEST_REMOTE }).catch(
-    () => {},
-  );
-
-  const result = await appDevOnce({
-    appPath: APP_PATH,
-    onProgress: (message: string) => console.log(`[dev] ${message}`),
-  });
-
-  if (!result.success) {
+  if (!result.ok) {
     throw new Error(
-      `Dev sync failed: ${result.error?.message ?? 'Unknown error'}`,
+      `App apply failed: ${result.error.code} ${result.error.message}`,
     );
   }
 }
 
 export async function teardown() {
-  const uninstallResult = await appUninstall({
-    appPath: APP_PATH,
-    remote: TEST_REMOTE,
+  await uninstall().catch((error: Error) => {
+    console.warn(error.message);
   });
-
-  if (!uninstallResult.success) {
-    console.warn(
-      `App uninstall failed: ${uninstallResult.error?.message ?? 'Unknown error'}`,
-    );
-  }
 }
